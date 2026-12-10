@@ -21,12 +21,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.Text
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
@@ -40,6 +43,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import kotlinx.coroutines.launch
+import java.io.File
+import java.io.IOException
+import android.content.ActivityNotFoundException
+import android.content.Context
 
 private val Ink = Color(0xFF111328)
 private val MutedWhite = Color(0xFFCFD1E6)
@@ -52,12 +60,19 @@ fun PremiumHomeScreen(appRepository: AppRepository) {
     val searchQuery = remember { mutableStateOf("") }
     val context = LocalContext.current
     val preferences = remember {
-        context.getSharedPreferences("launcher_preferences", android.content.Context.MODE_PRIVATE)
+        context.getSharedPreferences("launcher_preferences", Context.MODE_PRIVATE)
     }
     val favoritePackages = remember {
         mutableStateOf(preferences.getStringSet("favorite_packages", emptySet()).orEmpty().toSet())
     }
     val isLoading = remember { mutableStateOf(true) }
+    val updateRepository = remember { GitHubUpdateRepository(context) }
+    val updateResult = remember { mutableStateOf<UpdateCheckResult?>(null) }
+    val updateMessage = remember { mutableStateOf("Checking GitHub for updates…") }
+    val isCheckingUpdates = remember { mutableStateOf(false) }
+    val isDownloadingUpdate = remember { mutableStateOf(false) }
+    val downloadedUpdate = remember { mutableStateOf<File?>(null) }
+    val coroutineScope = rememberCoroutineScope()
 
     LaunchedEffect(Unit) {
         try {
@@ -65,6 +80,77 @@ fun PremiumHomeScreen(appRepository: AppRepository) {
         } finally {
             isLoading.value = false
         }
+    }
+
+    fun checkForUpdates() {
+        if (isCheckingUpdates.value) return
+        isCheckingUpdates.value = true
+        updateMessage.value = "Checking GitHub for updates…"
+        coroutineScope.launch {
+            try {
+                val result = updateRepository.checkForUpdate()
+                updateResult.value = result
+                updateMessage.value = when {
+                    result.update != null -> "Version ${result.update.versionName} is ready"
+                    result.latestVersion == null -> "No release has been published yet"
+                    else -> "You’re up to date"
+                }
+            } catch (error: IOException) {
+                updateResult.value = null
+                updateMessage.value = "Couldn’t check for updates. Tap Check to retry."
+            } finally {
+                isCheckingUpdates.value = false
+            }
+        }
+    }
+
+    fun startUpdate() {
+        val cachedApk = downloadedUpdate.value
+        if (cachedApk != null && cachedApk.exists()) {
+            try {
+                val result = UpdateInstaller.requestInstall(context, cachedApk)
+                updateMessage.value = when (result) {
+                    UpdateInstallResult.INSTALL_CONFIRMATION_OPENED ->
+                        "Confirm the update in Android’s installer"
+                    UpdateInstallResult.INSTALL_PERMISSION_REQUIRED ->
+                        "Allow installs from this app, then tap Install"
+                }
+            } catch (error: ActivityNotFoundException) {
+                updateMessage.value = "Android’s package installer is unavailable"
+            } catch (error: SecurityException) {
+                updateMessage.value = "Android blocked the installation request"
+            }
+            return
+        }
+
+        val update = updateResult.value?.update ?: return
+        isDownloadingUpdate.value = true
+        updateMessage.value = "Downloading version ${update.versionName}…"
+        coroutineScope.launch {
+            try {
+                val apkFile = updateRepository.downloadUpdate(update)
+                downloadedUpdate.value = apkFile
+                val result = UpdateInstaller.requestInstall(context, apkFile)
+                updateMessage.value = when (result) {
+                    UpdateInstallResult.INSTALL_CONFIRMATION_OPENED ->
+                        "Confirm the update in Android’s installer"
+                    UpdateInstallResult.INSTALL_PERMISSION_REQUIRED ->
+                        "Allow installs from this app, then tap Install"
+                }
+            } catch (error: IOException) {
+                updateMessage.value = "Download failed. Tap Update to retry."
+            } catch (error: ActivityNotFoundException) {
+                updateMessage.value = "Android’s package installer is unavailable"
+            } catch (error: SecurityException) {
+                updateMessage.value = "Android blocked the installation request"
+            } finally {
+                isDownloadingUpdate.value = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        checkForUpdates()
     }
 
     fun toggleFavorite(packageName: String) {
@@ -110,8 +196,6 @@ fun PremiumHomeScreen(appRepository: AppRepository) {
                     )
                 )
             )
-            .statusBarsPadding()
-            .navigationBarsPadding()
     ) {
         Box(
             modifier = Modifier
@@ -162,6 +246,15 @@ fun PremiumHomeScreen(appRepository: AppRepository) {
                     value = searchQuery.value,
                     onValueChange = { searchQuery.value = it }
                 )
+                UpdateStatusRow(
+                    message = updateMessage.value,
+                    hasUpdate = updateResult.value?.update != null,
+                    hasDownloadedUpdate = downloadedUpdate.value?.exists() == true,
+                    isChecking = isCheckingUpdates.value,
+                    isDownloading = isDownloadingUpdate.value,
+                    onCheck = ::checkForUpdates,
+                    onUpdate = ::startUpdate
+                )
             }
 
             if (query.isNotEmpty()) {
@@ -186,7 +279,8 @@ fun PremiumHomeScreen(appRepository: AppRepository) {
                                 textColor = Color.White,
                                 isFavorite = app.packageName in favoritePackages.value,
                                 onClick = { appRepository.launchApp(app.packageName) },
-                                onLongClick = { toggleFavorite(app.packageName) }
+                                onLongClick = { toggleFavorite(app.packageName) },
+                                onFavoriteToggle = { toggleFavorite(app.packageName) }
                             )
                         }
                     }
@@ -285,6 +379,11 @@ fun PremiumHomeScreen(appRepository: AppRepository) {
                                     color = Color(0xFF676981),
                                     fontSize = 13.sp
                                 )
+                                Text(
+                                    text = "Tap a star to pin an app to Favorites",
+                                    color = Color(0xFF676981),
+                                    fontSize = 11.sp
+                                )
                             }
                             Text(
                                 text = "DONE",
@@ -310,13 +409,54 @@ fun PremiumHomeScreen(appRepository: AppRepository) {
                                     textColor = Ink,
                                     isFavorite = app.packageName in favoritePackages.value,
                                     onClick = { appRepository.launchApp(app.packageName) },
-                                    onLongClick = { toggleFavorite(app.packageName) }
+                                    onLongClick = { toggleFavorite(app.packageName) },
+                                    onFavoriteToggle = { toggleFavorite(app.packageName) }
                                 )
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun UpdateStatusRow(
+    message: String,
+    hasUpdate: Boolean,
+    hasDownloadedUpdate: Boolean,
+    isChecking: Boolean,
+    isDownloading: Boolean,
+    onCheck: () -> Unit,
+    onUpdate: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = message,
+            color = MutedWhite,
+            fontSize = 11.sp,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f)
+        )
+        TextButton(
+            enabled = !isChecking && !isDownloading,
+            onClick = if (hasUpdate || hasDownloadedUpdate) onUpdate else onCheck
+        ) {
+            Text(
+                text = when {
+                    isDownloading -> "Downloading"
+                    hasDownloadedUpdate -> "Install"
+                    hasUpdate -> "Update"
+                    isChecking -> "Checking"
+                    else -> "Check"
+                },
+                fontSize = 12.sp
+            )
         }
     }
 }
@@ -434,7 +574,8 @@ private fun AppIconItem(
     textColor: Color,
     isFavorite: Boolean,
     onClick: () -> Unit,
-    onLongClick: () -> Unit
+    onLongClick: () -> Unit,
+    onFavoriteToggle: () -> Unit
 ) {
     val bitmap = remember(app.icon) {
         app.icon.toBitmap(config = android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
@@ -452,12 +593,20 @@ private fun AppIconItem(
                 contentDescription = app.label,
                 modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(15.dp))
             )
-            if (isFavorite) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 6.dp, y = (-6).dp)
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color(0xEE282844))
+                    .clickable(role = Role.Button, onClick = onFavoriteToggle),
+                contentAlignment = Alignment.Center
+            ) {
                 Text(
-                    text = "★",
-                    color = Color(0xFFFFD166),
-                    fontSize = 15.sp,
-                    modifier = Modifier.align(Alignment.TopEnd)
+                    text = if (isFavorite) "★" else "☆",
+                    color = if (isFavorite) Color(0xFFFFD166) else Color.White,
+                    fontSize = 16.sp
                 )
             }
         }
@@ -507,7 +656,7 @@ private fun DockBar(
         ) {
             if (apps.isEmpty()) {
                 Text(
-                    text = "Long-press an app to pin it here",
+                    text = "Tap ☆ on an app to pin it here",
                     color = MutedWhite,
                     fontSize = 12.sp
                 )
