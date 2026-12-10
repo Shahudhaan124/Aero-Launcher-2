@@ -3,6 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+val appVersionName = providers.gradleProperty("appVersionName").orElse("1.0").get()
+val appVersionCode = providers.gradleProperty("appVersionCode").map { it.toInt() }.orElse(1).get()
+
 android {
     namespace = "com.example.appsorter"
     compileSdk = 34
@@ -10,8 +13,8 @@ android {
         applicationId = "com.example.appsorter"
         minSdk = 31
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = appVersionCode
+        versionName = appVersionName
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
@@ -25,6 +28,21 @@ android {
     }
     composeOptions {
         kotlinCompilerExtensionVersion = "1.5.4"
+    }
+    signingConfigs {
+        create("release") {
+            providers.gradleProperty("releaseKeystorePath").orNull?.let {
+                storeFile = file(it)
+            }
+            storePassword = providers.gradleProperty("releaseStorePassword").orNull
+            keyAlias = providers.gradleProperty("releaseKeyAlias").orNull
+            keyPassword = providers.gradleProperty("releaseKeyPassword").orNull
+        }
+    }
+    buildTypes {
+        getByName("release") {
+            signingConfig = signingConfigs.getByName("release")
+        }
     }
 }
 
