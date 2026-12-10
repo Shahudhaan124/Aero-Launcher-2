@@ -2,6 +2,7 @@ package com.example.appsorter
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,6 +19,13 @@ class LauncherActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         
         appRepository = AppRepository(this)
+
+        onBackPressedDispatcher.addCallback(
+            this,
+            object : OnBackPressedCallback(true) {
+                override fun handleOnBackPressed() = Unit
+            }
+        )
         
         setContent {
             MaterialTheme {
@@ -27,7 +35,4 @@ class LauncherActivity : ComponentActivity() {
             }
         }
     }
-    
-    @Deprecated("Deprecated in Java")
-    override fun onBackPressed() {}
 }
