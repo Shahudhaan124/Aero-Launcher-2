@@ -2,6 +2,7 @@ name: Android CI Build
 on:
   push:
     branches: [ "main", "master" ]
+  pull_request:
 jobs:
   build:
     name: Build APK
@@ -12,10 +13,10 @@ jobs:
         with:
           java-version: '17'
           distribution: 'temurin'
-      - uses: gradle/actions/setup-gradle@v3
-        with:
-          gradle-version: '8.4'
-      - run: gradle assembleDebug
+      - name: Grant execute permission for Gradle wrapper
+        run: chmod +x gradlew
+      - name: Build debug APK
+        run: ./gradlew assembleDebug
       - uses: actions/upload-artifact@v4
         with:
           name: PremiumLauncher-Debug
